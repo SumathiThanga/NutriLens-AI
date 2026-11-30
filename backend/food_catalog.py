@@ -16,6 +16,8 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 
 import requests
+from product_matching import match_words
+from ingredient_processor import process_ingredients
 
 BASE_URL = "https://world.openfoodfacts.org/cgi/search.pl"
 SEARCH_V2_URL = "https://world.openfoodfacts.org/api/v2/search"
@@ -165,6 +167,8 @@ def _fallback_terms(term):
         # exact brand + product search is unavailable or yields no results.
         candidates.append(words[0])
         candidates.append(words[1])
+    if len(words) >= 3:
+        candidates.append(" ".join(words[1:]))
     seen = {term.casefold()}
     result = []
     for candidate in candidates:
@@ -193,7 +197,7 @@ def _name_tokens(value):
 
 def _match_score(query, product):
     """Conservative lexical filter; never asserts that a candidate is verified."""
-    requested = [t for t in _name_tokens(query) if t not in _GENERIC_WORDS]
+    requested = list(dict.fromkeys(t for t in _name_tokens(query) if t not in _GENERIC_WORDS))
     if not requested:
         return 0.0
 
@@ -203,7 +207,8 @@ def _match_score(query, product):
     joined_name = set(name + brand)
     joined_name.update(a + b for a, b in zip(name, name[1:]))
     joined_name.update(a + b for a, b in zip(brand, brand[1:]))
-    matched = sum(1 for t in requested if t in joined_name)
+    exact, corrections = match_words(requested, joined_name)
+    matched = len(exact) + len(corrections)
     if not matched:
         return 0.0
 
@@ -216,11 +221,18 @@ def _match_score(query, product):
     # Prefer exact product-name matches; brand-only hits cannot qualify.
     name_joined = set(name)
     name_joined.update(a + b for a, b in zip(name, name[1:]))
-    name_matches = sum(t in name_joined for t in requested)
-    if name_matches == 0:
+    name_matches = sum(t in name_joined or corrections.get(t) in name_joined for t in requested)
+    brand_words = set(brand)
+    brand_words.update(a+b for a,b in zip(brand,brand[1:]))
+    # Brand words repeated in the product title do not establish product type.
+    remaining = [t for t in requested if t not in brand_words and corrections.get(t) not in brand_words]
+    if remaining:
+        if not all(t in name_joined or corrections.get(t) in name_joined for t in remaining):
+            return 0.0
+    elif not any(t in brand_words for t in requested):
         return 0.0
 
-    return (matched / len(requested)) + 0.1 * (name_matches / len(requested))
+    return ((len(exact) + 0.65 * len(corrections)) / len(requested)) + 0.1 * (name_matches / len(requested))
 
 
 def _relevant_candidates(query, products):
@@ -316,6 +328,7 @@ def get_product_by_barcode(barcode: str):
         "product_name": product.get("product_name"),
         "brands": product.get("brands"),
         "ingredients_text": product.get("ingredients_text"),
+        "ingredient_details": process_ingredients(product.get("ingredients_text")),
         "nutrition_per_100g": nutrition,
         "image_url": product.get("image_front_url"),
     }

@@ -1,9 +1,9 @@
 """HTTPS fetch with DNS pinning and certificate verification; no proxy or cookies."""
-import http.client
+import urllib3
+import certifi
 import ipaddress
 import re
 import socket
-import ssl
 import time
 import threading
 from collections import OrderedDict
@@ -36,25 +36,16 @@ def public_addresses(host):
     if not addresses: raise ValueError('No public address')
     return addresses
 
-class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self,host,address,timeout):
-        super().__init__(host,443,timeout=timeout,context=ssl.create_default_context())
-        self.address = address
-    def connect(self):
-        raw = socket.create_connection((self.address,443),self.timeout)
-        try: self.sock = self._context.wrap_socket(raw,server_hostname=self.host)
-        except Exception:
-            raw.close(); raise
-
 _lock = threading.Lock()
 _cache = OrderedDict()
 _cooldowns = {}
 CACHE_TTL = 600
 
 class WebsiteHTTPError(ValueError):
-    def __init__(self, status, retry_after=None):
+    def __init__(self, status, retry_after=None, origin="remote"):
         self.status = status
         self.retry_after = retry_after
+        self.origin = origin
         super().__init__(f"Website HTTP {status}")
 
 
@@ -96,34 +87,45 @@ def _fetch_html(url):
                     del _cooldowns[host]
             until = _cooldowns.get(p.hostname, 0)
             if until > now:
-                raise WebsiteHTTPError(429, int(until - now) + 1)
+                raise WebsiteHTTPError(429, int(until - now) + 1, origin="local_cooldown")
         addresses = public_addresses(p.hostname)
         remaining = deadline-time.monotonic()
         if remaining<=0: raise TimeoutError('Fetch deadline exceeded')
-        conn = PinnedHTTPS(p.hostname,addresses[0],min(8,remaining))
+        pool = urllib3.HTTPSConnectionPool(
+            addresses[0], port=443,
+            server_hostname=p.hostname, assert_hostname=p.hostname,
+            cert_reqs="CERT_REQUIRED", ca_certs=certifi.where(),
+            timeout=urllib3.Timeout(connect=min(8,remaining), read=min(8,remaining)),
+            retries=False,
+        )
+        response = None
         try:
-            conn.request('GET',p.path+('?' + p.query if p.query else ''),headers={'User-Agent':'NutriLensAI/0.1','Accept':'text/html,application/xhtml+xml','Accept-Encoding':'identity','Connection':'close'})
-            response = conn.getresponse()
+            response = pool.urlopen('GET', p.path+('?' + p.query if p.query else ''), headers={'Host':p.hostname,'User-Agent':'NutriLensAI/0.1','Accept':'text/html,application/xhtml+xml','Accept-Encoding':'identity','Connection':'close'}, redirect=False, retries=False, preload_content=False, decode_content=False, assert_same_host=False)
             if response.status in (301,302,303,307,308):
-                location = response.getheader('Location')
+                location = response.headers.get('Location')
                 if not location: raise ValueError('Missing redirect location')
                 url = urljoin(url,location); continue
             if response.status != 200:
                 delay = None
                 if response.status == 429:
-                    delay = cooldown_seconds(response.getheader('Retry-After'))
+                    delay = cooldown_seconds(response.headers.get('Retry-After'))
                     with _lock:
                         _cooldowns[p.hostname] = max(_cooldowns.get(p.hostname, 0), time.monotonic() + delay)
                 raise WebsiteHTTPError(response.status, delay)
-            if response.getheader('Content-Type','').split(';')[0].strip().lower() not in ('text/html','application/xhtml+xml'): raise ValueError('Expected HTML')
-            if response.getheader('Content-Encoding','identity').lower() != 'identity': raise ValueError('Unsupported content encoding')
+            if response.headers.get('Content-Type','').split(';')[0].strip().lower() not in ('text/html','application/xhtml+xml'): raise ValueError('Expected HTML')
+            if response.headers.get('Content-Encoding','identity').lower() != 'identity': raise ValueError('Unsupported content encoding')
             data = bytearray()
             while True:
                 if time.monotonic()>deadline: raise TimeoutError('Fetch deadline exceeded')
-                chunk = response.read1(16384)
+                chunk = response.read(16384, decode_content=False)
                 if not chunk: break
                 data.extend(chunk)
                 if len(data)>MAX_BYTES: raise ValueError('Page exceeds size limit')
             return url,bytes(data)
-        finally: conn.close()
+        except urllib3.exceptions.HTTPError as exc:
+            raise OSError(f"HTTPS transport failed: {exc}") from exc
+        finally:
+            if response is not None:
+                response.close()
+            pool.close()
     raise ValueError('Too many redirects')

@@ -1,6 +1,8 @@
+from barcode_pipeline import discover_barcode, merge_barcode
 from fastapi import FastAPI
 from fastapi import HTTPException
 from food_catalog import search_food_products, get_product_by_barcode
+from catalog_search_flow import search_catalog_then_web
 from web_product_search import discover_web_products
 from web_fallback_pipeline import run_web_fallback
 import requests
@@ -94,7 +96,16 @@ async def upload_image(file: UploadFile = File(...)):
             logging.exception("Product extraction failed")
             extraction_status = "failed"
 
-    # 
+    barcode_report = {"status": "skipped", "candidates": [], "stages": []}
+    if extraction_status == "success" and product_info and classification.get("category") == "food_package" and len(product_info.get("products", [])) == 1:
+        try:
+            barcode_report = await asyncio.to_thread(discover_barcode, contents, file.content_type)
+            barcode_report["association"] = merge_barcode(product_info, barcode_report)
+        except Exception:
+            import logging
+            logging.exception("Barcode integration failed")
+            barcode_report = {"status": "error", "candidates": [], "stages": []}
+
     # Step 5: Analyze nutrition if extraction succeeded
     nutrition_analysis = None
     analysis_status = "skipped"
@@ -118,6 +129,7 @@ async def upload_image(file: UploadFile = File(...)):
         "classification": classification,
         "extraction_status": extraction_status,
         "product_info": product_info,
+        "barcode_report": barcode_report,
         "analysis_status": analysis_status,
         "nutrition_analysis": nutrition_analysis
     }
@@ -133,6 +145,7 @@ from pydantic import BaseModel, Field
 
 
 class ProductSearchRequest(BaseModel):
+    fallback_product_name: str | None = Field(default=None, min_length=2, max_length=200)
     product_name: str = Field(
         min_length=2,
         max_length=200,
@@ -150,29 +163,10 @@ def search_product(request: ProductSearchRequest):
             detail="Please enter a valid food product name."
         )
 
-    catalog_status = "success"
-    try:
-        products = search_food_products(product_name)
-    except requests.RequestException:
-        import logging
-        logging.exception("Open Food Facts catalog search failed")
-        products = []
-        catalog_status = "unavailable"
-
-    # Web results are unverified leads, not barcode-verified catalog products.
-    web_discovery = {"status": "not_needed", "candidates": []}
-    if not products:
-        web_discovery = run_web_fallback(product_name)
-        register_web_candidates(web_discovery)
-
-    return {
-        "status": "success" if catalog_status == "success" else "partial_success",
-        "search_query": product_name,
-        "total_results": len(products),
-        "products": products,
-        "catalog_status": catalog_status,
-        "web_discovery": web_discovery,
-    }
+    return search_catalog_then_web(
+        product_name, request.fallback_product_name,
+        search_food_products, run_web_fallback, register_web_candidates,
+    )
 
 
 @app.get("/products/{barcode}")

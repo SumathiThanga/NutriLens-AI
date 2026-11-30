@@ -6,3 +6,9 @@ requests
 openai
 httpx
 beautifulsoup4
+zxing-cpp
+opencv-python-headless
+Pillow
+numpy
+urllib3
+certifi

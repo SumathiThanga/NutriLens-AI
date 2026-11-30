@@ -6,12 +6,13 @@ import re
 from urllib.parse import urlparse
 
 import requests
+from product_matching import match_words, one_edit, supported_correction, domain_matches_brand
 
 logger = logging.getLogger(__name__)
 BRAVE_ENDPOINT = 'https://api.search.brave.com/res/v1/web/search'
 STOP = {'pack','packet','packs','g','gm','grams','kg','ml',
         'food','foods','the','and','of','with','new','nutrition','ingredients'}
-GENERIC = {'cookie','biscuit','millet','snack','chips','flakes','mix','chocolate','milk'}
+GENERIC = {'cookie','biscuit','millet','snack','chips','flakes','mix','chocolate','milk','classic','premium','original','crunch','dry','fruit','fruits','chip','flake','biscuit','snacks'}
 
 
 def _tokens(text):
@@ -27,24 +28,57 @@ def _clean(value):
 def _queries(name):
     words = name.split()
     simplified = ' '.join(w for w in words if w.casefold() not in STOP)
-    options = [name, simplified, ' '.join(words[:2]),
+    options = [name, ' '.join(words[1:]) if len(words)>=3 else name, simplified, ' '.join(words[:2]),
                ' '.join([words[0], *words[-2:]]) if len(words)>2 else name]
     return list(dict.fromkeys(q for q in options if len(q)>1))[:4]
 
 
+SOCIAL = {'instagram.com','facebook.com','tiktok.com','youtube.com','x.com','twitter.com','pinterest.com'}
+
+def classify_lead(name, title, snippet, parsed):
+    requested = set(_tokens(name))
+    distinctive = requested - GENERIC
+    title_words = set(_tokens(title))
+    combined = title_words | set(_tokens(snippet))
+    host = parsed.hostname.lower().removeprefix('www.')
+    if any(host == h or host.endswith('.'+h) for h in SOCIAL | {'judge.me'}) or re.search(r"/(?:recipes?|recipe-collection|reviews?)(?:/|$)",parsed.path,re.I):
+        return None
+    # Domain label is only a discovery hint, never proof of ownership.
+    label = host.split('.')[0]
+    for word in title_words:
+        if domain_matches_brand(host, word) and any(one_edit(w,word) or w==word for w in distinctive):
+            label = word
+            break
+    anchors = distinctive & combined
+    pairs = [(w,label) for w in distinctive if one_edit(w,label)]
+    domain_exact = label in distinctive
+    domain_fuzzy = len(pairs)==1 and (len(requested & combined)>=2 or bool(anchors - {pairs[0][0]})) and label in title_words
+    if (domain_exact and anchors) or domain_fuzzy:
+        hints = dict(pairs) if domain_fuzzy and not domain_exact else {}
+        matched_title = (requested & title_words) | set(hints)
+        if len(matched_title) >= min(3, len(requested)) and len(matched_title) / len(requested) >= 0.6 and parsed.path not in ('', '/') and not any(x in parsed.path.lower() for x in ('/blog', '/collections/', '/pages/')):
+            return 'product', hints, len(matched_title) / len(requested)
+        return 'manufacturer', hints, 1.0 if domain_exact else 0.9
+    exact, hints = match_words(requested, combined)
+    matched = exact | set(hints)
+    if not requested or len(matched)<min(2,len(requested)) or len(matched)/len(requested)<0.6:
+        return None
+    if distinctive and not (distinctive & exact):
+        return None
+    score = (len(exact)+0.65*len(hints))/len(requested)
+    # Snippet-only matches are evidence for discovery, not extraction targets.
+    if not (distinctive & title_words) and distinctive:
+        if len(matched)==len(requested):
+            return 'identity', hints, score
+        return None
+    return 'product', hints, score
+
 def source_priority(candidate):
-    """Heuristic only: product listings before reviews and homepages."""
-    parsed = urlparse(candidate['url'])
-    path = parsed.path.lower()
-    if any(x in path for x in ('/reviews/', '/review/', '/blog/', '/blogs/')):
-        return 2
-    if path in ('', '/'):
-        return 1
-    return 0
+    return {'manufacturer':0,'product':1,'identity':2}.get(candidate.get('lead_type'),1)
 
 
 def diverse_candidates(candidates):
-    ordered = sorted(candidates, key=lambda c: (source_priority(c), -c['match_score']))
+    ordered = sorted(candidates, key=lambda c: (source_priority(c), -c['match_score'], urlparse(c['url']).path not in ('', '/')))
     result = []
     for priority in (0, 1, 2):
         seen = set(); repeat = []
@@ -56,7 +90,7 @@ def diverse_candidates(candidates):
                 repeat.append(candidate)
             else:
                 result.append(candidate); seen.add(host)
-        result.extend(repeat)
+        if priority != 0: result.extend(repeat)
     return result
 
 
@@ -72,12 +106,14 @@ def discover_web_products(product_name: str, limit: int = 12) -> dict:
     limit = max(1, min(limit, 15))
     candidates, seen, diagnostics = [], set(), []
     successful = 0
-    for query in _queries(name):
+    queries = _queries(name)
+    for index in range(len(queries)):
+        query = queries[index]
         logger.debug('Brave query: %s', query)
         try:
             response = requests.get(BRAVE_ENDPOINT,
                 headers={'Accept':'application/json','X-Subscription-Token':api_key},
-                params={'q':query,'count':15,'search_lang':'en','country':'IN'},
+                params={'q':query,'count':20,'spellcheck':1,'search_lang':'en','country':'IN'},
                 timeout=(5,12))
             response.raise_for_status()
             payload = response.json()
@@ -107,14 +143,11 @@ def discover_web_products(product_name: str, limit: int = 12) -> dict:
                 valid = parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password
             except ValueError:
                 valid = False
-            combined = set(_tokens(title + ' ' + snippet))
-            overlap = requested & combined
-            if (not valid or len(overlap)<min(2,len(requested))
-                or (distinctive and not distinctive & overlap)
-                or not (requested & set(_tokens(title)))
-                or len(overlap)/len(requested)<0.5):
+            lead = classify_lead(name, title, snippet, parsed) if valid else None
+            if not lead:
                 rejected += 1
                 continue
+            lead_type, corrections, score = lead
             if url in seen:
                 duplicates += 1
                 continue
@@ -122,7 +155,11 @@ def discover_web_products(product_name: str, limit: int = 12) -> dict:
             accepted += 1
             candidates.append({'title':title,'url':url,'domain':parsed.hostname,
                 'snippet':snippet,'source_type':'web_search','verification_status':'unverified',
-                'nutrition_per_100g':None,'match_score':round(len(overlap)/len(requested),3)})
+                'nutrition_per_100g':None,'match_score':round(score,3), 'spelling_hints':corrections, 'lead_type':lead_type})
+        if index == 0 and len(queries)>1:
+            correction = supported_correction(name,candidates)
+            if correction and correction['suggested_product'] not in queries:
+                queries[1] = correction['suggested_product']
         diagnostics.append({'query':query,'status':'success','raw_results':len(results),
                             'accepted':accepted,'rejected':rejected,'duplicates':duplicates})
         logger.debug('Brave accepted=%s rejected=%s duplicates=%s', accepted, rejected, duplicates)

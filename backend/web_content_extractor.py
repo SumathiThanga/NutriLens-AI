@@ -81,6 +81,7 @@ def extract_web_content(url: str, product_name: str = "") -> dict:
     except WebsiteHTTPError as exc:
         return {'status':'unavailable','source_url':url,'message':str(exc),
                 'http_status':exc.status,'retry_after_seconds':exc.retry_after,
+                'error_origin':exc.origin,
                 'verification_status':'unverified'}
     except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
         return {'status':'unavailable','source_url':url,'message':str(exc),'verification_status':'unverified'}

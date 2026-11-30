@@ -5,9 +5,11 @@
 
 # Python
 .venv/
+.venv_ocr/
+bar_code*
 __pycache__/
 *.pyc
-
+localized_*/
 # React
 node_modules/
 dist/

@@ -7,6 +7,16 @@ function safeWebUrl(value) { try { const url = new URL(value); return url.protoc
 
 const API_URL = "http://127.0.0.1:8000";
 
+function buildImageQuery(product, includeVariant = true) {
+  const parts = [];
+  for (const value of [product.brand, product.product_name, ...(includeVariant ? [product.variant] : [])]) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const clean = value.trim().replace(/\s+/g, " ");
+    if (!parts.join(" ").toLowerCase().includes(clean.toLowerCase())) parts.push(clean);
+  }
+  return parts.join(" ").slice(0, 200);
+}
+
 function App() {
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
@@ -212,11 +222,11 @@ function App() {
     }
   }
 
-  async function searchCatalog(query, origin = "text") {
+  async function searchCatalog(query, origin = "text", fallbackQuery = null) {
     const response = await fetch(`${API_URL}/products/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ product_name: query }),
+      body: JSON.stringify({ product_name: query, ...(fallbackQuery ? { fallback_product_name: fallbackQuery } : {}) }),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -242,7 +252,7 @@ function App() {
       }));
     } else {
       addMessage(createMessage("assistant", "product_list", {
-        content: `Found ${products.length} possible catalog matches. Check the brand and variant carefully, then select the exact product.`,
+        content: `${data.variant_relaxed ? "No exact extended-query match. Showing broader candidates without the extracted variant. " : ""}Found ${products.length} possible catalog matches. Check the brand, variant and package size carefully, then select the exact product.`,
         products,
         selectedBarcode: "",
         confirmed: false,
@@ -281,9 +291,7 @@ function App() {
     if (!item || item.type !== "package_review" || item.confirmed || item.rejected) return;
     const product = item.product || {};
     const barcode = String(product.barcode || "").trim();
-    const query = [product.brand, product.product_name, product.variant]
-      .filter((value) => typeof value === "string" && value.trim())
-      .join(" ").trim();
+    const query = (item.searchQuery ?? buildImageQuery(product)).trim();
 
     busyRef.current = true;
     setLoading(true);
@@ -327,13 +335,15 @@ function App() {
       }
     }
 
-    if (!query) {
+    if (query.length < 2) {
       setError("No readable product name was found. Please upload a clearer photo.");
       return;
     }
-      const outcome = await searchCatalog(query, "image");
+      const baseQuery = buildImageQuery(product, false);
+      const fallbackQuery = item.searchQuery == null && product.product_name && product.variant && baseQuery.length >= 2 && baseQuery.toLowerCase() !== query.toLowerCase() ? baseQuery : null;
+      const outcome = await searchCatalog(query, "image", fallbackQuery);
       setMessages((previous) => previous.map((entry) =>
-        entry.id === messageId ? { ...entry, confirmed: true, searchOutcome: outcome } : entry
+        entry.id === messageId ? { ...entry, confirmed: outcome !== "none", searchOutcome: outcome } : entry
       ));
     } catch (err) {
       setError(err.message);
@@ -696,6 +706,20 @@ function App() {
             <p>Identification confidence: {product.identification_confidence || "Unknown"}</p>
           </div>
           <NutritionResult product={product} analysis={null} analysisStatus="unverified" />
+          {!item.confirmed && !item.rejected && (
+            <label style={{ display: "block", marginTop: 12 }}>
+              <strong>Product search name (editable)</strong>
+              <input type="text" maxLength={200} disabled={loading}
+                style={{ display: "block", width: "100%", boxSizing: "border-box", padding: 8, marginTop: 6 }}
+                value={item.searchQuery ?? buildImageQuery(product)}
+                onChange={(event) => {
+                  const searchQuery = event.target.value;
+                  setMessages(prev => prev.map(m => m.id === item.id ? {...m, searchQuery} : m));
+                }} />
+              <small>Correct the brand or full product name if needed. Barcode lookup still takes priority.</small>
+              {item.searchOutcome === "none" && <p>No match found. Edit the search name and try again.</p>}
+            </label>
+          )}
           {item.multipleProducts && (
             <p role="note">Multiple products may be visible. Check that these details refer to the intended package.</p>
           )}
