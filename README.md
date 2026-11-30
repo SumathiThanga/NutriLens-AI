@@ -1,8 +1,8 @@
-# NutriLens AI 🥗
+# NutriLens AI
 
 **NutriLens AI** is a React + FastAPI application for identifying packaged foods, retrieving product-specific nutrition facts, and generating AI-assisted nutrition insights. Users can search by product name or upload a food-package image. The application prioritizes **verified product identity and source-grounded nutrition data** over guesses based on similar foods.
 
-> **Development status:** Active development. The core workflows, including image-based product identification, hybrid product discovery, parallel nutrition retrieval, secure website extraction, and AI-powered nutrition analysis, are implemented and locally tested. The integrated ZXing/OpenCV/PaddleOCR barcode pipeline has passed eight local mocked unit tests and two live backend and frontend scenarios. Customer authentication and persistent chat history are the next milestones; cloud deployment and scalability remain planned.
+> **Development status:** Active development. Core capabilities include image-based product identification, multi-stage barcode extraction, hybrid product discovery, parallel nutrition retrieval, ingredient and additive processing, secure website extraction, and AI-assisted nutrition analysis. Customer authentication and persistent chat history are the next milestones, followed by cloud deployment and scalability enhancements.
 
 ## Features
 
@@ -19,47 +19,185 @@
 - **Conversational nutrition Q&A:** Route food-related questions and product searches, using confirmed product context and bounded recent conversation history.
 - **Compact React interface:** Product selection, nutrition snapshots, expandable tables and source evidence, loading states and graceful analysis failure handling.
 
-## System architecture
+## System architecture and data flows
+
+The application is organized into modular pipelines. The overview shows the major components; the following diagrams describe each processing path independently.
+
+### 1. High-level system architecture
 
 ```mermaid
 flowchart TD
-    U[React chat interface] --> R[FastAPI routing]
-    R --> V[Image classification and extraction]
-    V --> Z[ZXing original image]
-    Z -->|No valid candidate| L[OpenCV barcode localization]
-    L --> X[ZXing localized crops]
-    X -->|No valid candidate| OCR[PaddleOCR fallback]
-    Z -->|Candidate found| M[GTIN validation and association]
-    X -->|Candidate found| M
-    OCR --> M
-    M --> P[Package review and product selection]
-    V --> E[Ingredient and additive parsing]
-    E --> P
-    P --> B[Barcode lookup when available]
-    B -->|Match| C[Confirm catalog identity]
-    B -->|Missing or unavailable| S[Open Food Facts name search]
-    R --> S
-    S -->|Candidates found| C
-    S -->|No candidates or unavailable| W[Brave Search discovery]
-    W --> F[Defensive web fetching and HTML extraction]
-    F --> I[Identity and source evidence validation]
-    I --> D[Confirm website candidate]
-    C --> O[Open Food Facts barcode retrieval]
-    C --> A[USDA FoodData Central barcode retrieval]
-    O --> N[Verify normalize and consolidate]
-    A --> N
-    N --> G[Grounded barcode GPT analysis]
-    D --> H[Server-side candidate lookup]
-    H --> J[Mode-specific website GPT analysis]
-    G --> K[Output validation]
-    J --> K
-    K --> T[Compact nutrition report]
-    R --> Q[Nutrition Q&A with product context]
-    Q --> U
-    T --> U
+    UI["<b>React conversational UI</b><br/>Text search · Image upload"] --> API["<b>FastAPI backend</b>"]
+    API --> IMG["<b>Image intelligence</b><br/>GPT-4.1-mini<br/>ZXing · OpenCV<br/>PaddleOCR"]
+    API --> DISC["<b>Product discovery</b><br/>Open Food Facts<br/>Brave Search<br/>Web extraction"]
+    API --> NUT["<b>Nutrition engine</b><br/>OFF + USDA<br/>Normalization<br/>Consolidation"]
+    IMG --> AI["<b>AI analysis and validation</b><br/>GPT-4o-mini · Structured output"]
+    DISC --> AI
+    NUT --> AI
+    AI --> OUT["<b>Nutrition insights and source evidence</b>"]
+    classDef ui fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef api fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    classDef service fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef analysis fill:#f0eafa,stroke:#8b5cf6,color:#172033,stroke-width:2px;
+    classDef result fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    class UI ui;
+    class API api;
+    class IMG,DISC,NUT service;
+    class AI analysis;
+    class OUT result;
 ```
 
-Website candidates remain unverified even after user confirmation. Confirmation establishes the user's intended product, not the accuracy of the website's nutrition claims.
+This conceptual overview groups the major processing capabilities; the branches do not imply that all three execute concurrently for every request. The detailed flows below show the actual routing, product confirmation and source-specific analysis paths.
+
+### 2. Image identification and barcode extraction
+
+```mermaid
+flowchart TD
+    A[Package image upload] --> B[File validation and vision classification]
+    B --> C{Relevant food image?}
+    C -->|No| D[Return relevance feedback]
+    C -->|Yes| E[GPT-4.1-mini visible label extraction]
+    E --> F[ZXing original image]
+    F --> G{Valid candidates?}
+    G -->|No| H[OpenCV localization]
+    H --> I[ZXing localized crops]
+    I --> J{Valid candidates?}
+    J -->|No| K[PaddleOCR fallback]
+    G -->|Yes| L[GTIN validation and candidate association]
+    J -->|Yes| L
+    K --> L
+    L --> M[Package review with barcode or vision-only identity]
+
+    classDef input fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef backend fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    classDef ai fill:#f0eafa,stroke:#8b5cf6,color:#172033,stroke-width:2px;
+    classDef data fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef decision fill:#fff4db,stroke:#d97706,color:#172033,stroke-width:2px;
+    classDef error fill:#fee2e2,stroke:#dc2626,color:#172033,stroke-width:2px;
+    classDef output fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    class A input;
+    class B,L backend;
+    class E,K ai;
+    class F,H,I data;
+    class C,G,J decision;
+    class D error;
+    class M output;
+```
+
+Checksum validity is not identity verification. Conflicts and multiple-product images prevent automatic barcode association; missing barcodes preserve the name-search path.
+
+### 3. Hybrid product discovery and confirmation
+
+```mermaid
+flowchart TD
+    A[Text query or extracted product identity] --> B{Barcode available?}
+    B -->|Yes| C[Exact barcode lookup]
+    B -->|No| D[Open Food Facts name search]
+    C --> E{Candidate found?}
+    E -->|No or unavailable| D
+    E -->|Yes| H[Display catalog candidates]
+    D --> F{Candidates found?}
+    F -->|Yes| H
+    F -->|No or unavailable| G[Website fallback]
+    G --> W[Display website candidates]
+    H --> I[User confirms catalog product]
+    W --> J[User confirms potential website match]
+    I --> N[Barcode nutrition pipeline]
+    J --> P[Website nutrition pipeline]
+
+    classDef input fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef decision fill:#fff4db,stroke:#d97706,color:#172033,stroke-width:2px;
+    classDef data fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef fallback fill:#fff4db,stroke:#d97706,color:#172033,stroke-width:2px;
+    classDef output fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    classDef backend fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    class A,H,W input;
+    class B,E,F decision;
+    class C,D data;
+    class G fallback;
+    class I,J output;
+    class N,P backend;
+```
+
+### 4. Website fallback and analysis
+
+```mermaid
+flowchart TD
+    A[Catalog search unsuccessful] --> B[Brave Search discovery and ranking]
+    B --> C[Defensive HTTPS fetching]
+    C --> D[HTML and structured metadata extraction]
+    D --> E[Identity and source evidence validation]
+    E --> F[Display potential website candidates]
+    F --> G[User confirmation]
+    G --> H[Server-side candidate lookup]
+    H --> I[Mode-specific GPT-4o-mini analysis]
+    I --> J[Output validation and source-specific report]
+
+    classDef input fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef data fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef backend fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    classDef ai fill:#f0eafa,stroke:#8b5cf6,color:#172033,stroke-width:2px;
+    classDef output fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    class A,F,G input;
+    class B,D data;
+    class C,E,H backend;
+    class I ai;
+    class J output;
+```
+
+Website candidates remain unverified after user confirmation. Confirmation establishes intended product identity, not the accuracy of website claims.
+
+### 5. Parallel nutrition retrieval and consolidation
+
+```mermaid
+flowchart TD
+    A[Confirmed catalog barcode] --> B[Parallel retrieval]
+    B --> C[Open Food Facts API]
+    B --> D[USDA FoodData Central API]
+    C --> E[Exact barcode verification]
+    D --> E
+    E --> F[Nutrient normalization]
+    F --> G[Consolidation with provenance and conflict checks]
+    G --> H[Grounded LLM payload]
+    H --> I[GPT-4o-mini structured analysis]
+    I --> J[Output validation]
+    J --> K[Nutrition report and source information]
+
+    classDef input fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef backend fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    classDef data fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef ai fill:#f0eafa,stroke:#8b5cf6,color:#172033,stroke-width:2px;
+    classDef output fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    class A input;
+    class B,E,F,G,H,J backend;
+    class C,D data;
+    class I ai;
+    class K output;
+```
+
+### 6. Ingredient, additive and allergen processing
+
+```mermaid
+flowchart TD
+    A[Source ingredient declaration] --> B[Text cleaning and deterministic parsing]
+    B --> C[Nested ingredients and percentages]
+    B --> D[INS code extraction and reference mapping]
+    B --> E[Ingredient-level allergen mentions]
+    C --> F[Structured source-specific evidence]
+    D --> F
+    E --> F
+
+    classDef input fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef backend fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    classDef data fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef output fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    class A input;
+    class B backend;
+    class C,D,E data;
+    class F output;
+```
+
+Ingredient mentions are distinct from explicit allergen declarations. Cross-source ingredient and additive consolidation remains planned.
 
 ## Technology stack
 
@@ -127,14 +265,14 @@ NutriLens-AI/
 └── README.md
 ```
 
-The tree illustrates the relevant modules; local development files and temporary test scripts are omitted.
+The tree highlights the primary application modules.
 
 ## Getting started
 
 ### Prerequisites
 
-- Main backend: Python compatible with `requirements.txt` (locally tested with Python 3.14.3).
-- Separate OCR environment: Python 3.9.13 was used for the local experiment; use a supported compatible Python version for production.
+- Main backend: Python compatible with `requirements.txt`.
+- Separate OCR environment: a Python version compatible with the specified PaddlePaddle and PaddleOCR releases. The Windows setup below uses Python 3.9; use a supported compatible Python version for production.
 - Node.js and npm compatible with `frontend/package.json`
 - OpenAI API key
 - USDA FoodData Central API key for USDA lookups
@@ -186,7 +324,6 @@ py -3.9 -m venv .venv_ocr
 python -m pip install --upgrade pip
 python -m pip install paddlepaddle==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
 python -m pip install paddleocr==3.3.0
-python -c "import paddle; paddle.utils.run_check()"
 deactivate
 .\.venv\Scripts\Activate.ps1
 ```
@@ -298,65 +435,11 @@ The backend resolves the opaque identifier from its temporary server-side candid
 
 The response includes `verification_status`, `analysis_mode`, `source_url`, `status` and `analysis`. Analysis uses the same five structured fields as the barcode workflow. Website commentary is qualitative; numerical source values remain in the source table. Standard limitations are generated by the backend. If analysis fails, the frontend retains the extracted facts.
 
-## Processing workflows
-
-### Product name / barcode
-
-```text
-User searches for packaged food
-    ↓
-Open Food Facts catalog candidates
-    ↓
-User selects the exact product
-    ↓
-Barcode-based Open Food Facts + USDA lookup (parallel)
-    ↓
-Identity verification
-    ↓
-Nutrient normalization and consolidation
-    ↓
-Grounded GPT analysis + output validation
-    ↓
-Nutrition facts, provenance, and insights displayed in React
-```
-
-### Package image
-
-```text
-User uploads package image
-    ↓
-File validation + image relevance classification
-    ↓
-Vision model extracts visible product identity and label evidence
-    ↓
-ZXing original → OpenCV localization → ZXing crops → PaddleOCR fallback
-    ↓
-GTIN validation, candidate association and ingredient parsing
-    ↓
-React displays extracted package information for review
-    ↓
-Barcode lookup or product-name search
-    ↓
-User selects catalog or website candidate
-    ↓
-Corresponding nutrition analysis pipeline
-```
-
-When the brand or barcode cannot be read, the application must not assume a matching product or invent nutrients. The image endpoint can also produce preliminary label-based commentary, which should be distinguished from barcode-verified results.
+## Processing behavior
 
 ### Barcode pipeline behavior
 
 The pipeline stops at the first stage with checksum-valid candidates. It uses request-specific temporary directories, up to eight localization proposals, and OCR on the top two proposals (color and grayscale). The OCR subprocess has a 35-second timeout and a process-local concurrency guard. Lower-ranked crops may be missed, and OCR can be skipped when busy. A valid checksum does not establish product identity. Conflicting candidates and multiple-product images require caution; failed extraction preserves the existing vision/name-search workflow.
-
-### Local integration validation
-
-| Scenario | Observed result |
-| --- | --- |
-| Mocked barcode integration tests | 8/8 passed |
-| Haldiram Khatta Meetha 440g | PaddleOCR recovered `8904063214423`; catalog match confirmed in React |
-| Milky Mist Paneer 200g | Invalid vision barcode rejected in backend test; no valid barcode recovered; name search returned nine candidates in React and user selected `8904083300021` |
-
-Both scenarios completed nutrition retrieval and AI analysis. These are functional tests, not a measured barcode accuracy benchmark or proof of nutrition accuracy.
 
 ## Data quality, safety, and limitations
 
@@ -370,23 +453,7 @@ Both scenarios completed nutrition retrieval and AI analysis. These are function
 - **AI uncertainty:** Vision extraction and language-model analysis can be inaccurate; compare against the actual packaging when possible.
 - **Not medical advice:** The app provides informational insights, not individualized dietary or medical recommendations.
 
-### Website fallback
-
-```text
-No catalog candidates / catalog unavailable
-    ↓
-Brave Search → ranked, diverse website leads
-    ↓
-Direct product-page extraction / bounded homepage discovery
-    ↓
-Identity validation + source-supported fact extraction
-    ↓
-User confirms a potential match
-    ↓
-Server-side candidate lookup → mode-specific GPT analysis
-    ↓
-Output validation → source facts and AI commentary in React
-```
+### Website fallback limitations
 
 Website extraction is best-effort and respects access failures rather than bypassing restrictions. Evidence matching and LLM validation reduce unsupported claims but cannot guarantee accuracy. Website sources are not merged into the exact-barcode nutrition pipeline as verified measurements.
 
@@ -397,26 +464,9 @@ Website extraction is best-effort and respects access failures rather than bypas
 - External websites may return rate limits, non-HTML content or incomplete information. Product ranking and identity validation may miss valid matches.
 - No production authentication, persistent multi-user storage, load testing or public HTTPS deployment is established by this prototype.
 
-## Development tests and Git hygiene
+## Security and configuration
 
-Temporary local scripts named `test*.py` are intended to remain internal. Add this rule to the repository's `.gitignore`:
-
-```gitignore
-# Local-only development test scripts
-test*.py
-validated_products.json
-web_result.json
-.env
-.venv/
-.venv_ocr/
-__pycache__/
-node_modules/
-dist/
-```
-
-`.gitignore` does not untrack files that have already been committed. For any previously tracked matching files, remove them from Git's index with `git rm --cached` while keeping the local copies. Automated test files matching this pattern are intentionally retained locally and are not published to GitHub. Local regression tests can be run with `python -m unittest test_barcode_pipeline -v` when the local test file is available.
-
-Do not commit `.env`, API keys, virtual environments, generated credentials, or other secrets.
+Store API credentials in environment variables or a secrets manager. Never commit `.env` files, API keys, virtual environments or generated credentials. Apply least-privilege access and appropriate request limits before public deployment.
 
 ## Future Enhancements
 
@@ -426,7 +476,7 @@ Do not commit `.env`, API keys, virtual environments, generated credentials, or 
 4. **Evidence consolidation:** Retain image ingredients when catalog data is missing, reconcile conflicts, display INS additive names and functions, and improve allergen and nutrient validation.
 5. **Nutrition features:** Portion calculator, product comparison and evidence-based marketing claim verification.
 6. **AWS deployment:** Public HTTPS, secure configuration, shared caches and scalable infrastructure.
-7. **Performance and reliability:** Concurrent customer load testing, monitoring, expanded local regression coverage and persistent OCR model loading.
+7. **Performance and reliability:** Concurrent request handling, load testing, monitoring and persistent OCR model loading.
 8. **Data source expansion and multi-image support:** Additional trusted nutrition sources and multiple package views.
 
 ## License
