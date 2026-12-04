@@ -20,6 +20,39 @@ function buildImageQuery(product, includeVariant = true) {
 
 function App() {
   const auth = useAuth();
+
+  // Centralized authentication for requests to our FastAPI backend.
+  async function authenticatedFetch(url, options = {}) {
+    const target = new URL(url, API_URL);
+    if (target.origin !== new URL(API_URL).origin) {
+      throw new Error("Authentication is restricted to the NutriLens API.");
+    }
+
+    const token = auth.user?.access_token;
+    if (!auth.isAuthenticated || !token || auth.user?.expired || logoutRef.current) {
+      const error = new Error("Your session has expired. Please sign in again.");
+      error.name = "AuthenticationError";
+      throw error;
+    }
+
+    const headers = new Headers(options.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+
+    const response = await fetch(target.href, {
+      ...options,
+      headers,
+      redirect: "error",
+    });
+
+    if (response.status === 401) {
+      const error = new Error("Your session is no longer valid. Please log out and sign in again.");
+      error.name = "AuthenticationError";
+      throw error;
+    }
+
+    return response;
+  }
+
   const logoutRef = useRef(false);
   const profileRef = useRef(null);
   const profileButtonRef = useRef(null);
@@ -149,7 +182,7 @@ function App() {
   }
 
   async function routeChatMessage(text, history) {
-    const response = await fetch(`${API_URL}/chat/route`, {
+    const response = await authenticatedFetch(`${API_URL}/chat/route`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -167,7 +200,7 @@ function App() {
   }
 
   async function askNutritionQuestion(question, history) {
-    const response = await fetch(`${API_URL}/nutrition/ask`, {
+    const response = await authenticatedFetch(`${API_URL}/nutrition/ask`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -274,7 +307,7 @@ function App() {
   }
 
   async function searchCatalog(query, origin = "text", fallbackQuery = null) {
-    const response = await fetch(`${API_URL}/products/search`, {
+    const response = await authenticatedFetch(`${API_URL}/products/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ product_name: query, ...(fallbackQuery ? { fallback_product_name: fallbackQuery } : {}) }),
@@ -351,7 +384,7 @@ function App() {
     // Prefer exact-barcode lookup; do not treat an extracted barcode as verified.
     if (/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(barcode)) {
       try {
-        const response = await fetch(`${API_URL}/products/${encodeURIComponent(barcode)}`);
+        const response = await authenticatedFetch(`${API_URL}/products/${encodeURIComponent(barcode)}`);
         if (response.ok) {
           const data = await response.json();
           const catalogProduct = data.product || {};
@@ -379,7 +412,7 @@ function App() {
         if (query) addMessage(createMessage("assistant", "text", { content: "Barcode not found in the catalog. Searching by product name." }));
       } catch (err) {
         // A temporary service failure must not be presented as "barcode not found".
-        if (!query) throw err;
+        if (err.name === "AuthenticationError" || !query) throw err;
         addMessage(createMessage("assistant", "text", {
           content: "Barcode verification is temporarily unavailable. Searching by product name instead.",
         }));
@@ -434,7 +467,7 @@ function App() {
     setError("");
 
     try {
-      const response = await fetch(
+      const response = await authenticatedFetch(
         `${API_URL}/products/${encodeURIComponent(barcode)}`
       );
 
@@ -452,7 +485,7 @@ function App() {
       let nutritionAnalysis = null;
       let analysisError = "";
       try {
-        const analysisResponse = await fetch(
+        const analysisResponse = await authenticatedFetch(
           `${API_URL}/nutrition/analyze/${encodeURIComponent(barcode)}`
         );
         if (!analysisResponse.ok) {
@@ -544,7 +577,7 @@ function App() {
     const formData = new FormData();
     formData.append("file", file);
 
-    const response = await fetch(`${API_URL}/images/upload`, {
+    const response = await authenticatedFetch(`${API_URL}/images/upload`, {
       method: "POST",
       body: formData,
     });
@@ -648,7 +681,7 @@ function App() {
     const updateReport = (patch) => setMessages(prev => prev.map(m => m.id === report.id ? {...m, ...patch} : m));
     try {
       if (!product.analysis_id) throw new Error("Search again to obtain a current website analysis ID.");
-      const response = await fetch(`${API_URL}/nutrition/analyze-web`, {
+      const response = await authenticatedFetch(`${API_URL}/nutrition/analyze-web`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({analysis_id: product.analysis_id, user_confirmed_identity: true}),

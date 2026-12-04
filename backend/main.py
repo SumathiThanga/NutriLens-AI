@@ -1,20 +1,37 @@
-from barcode_pipeline import discover_barcode, merge_barcode
-from fastapi import FastAPI
-from fastapi import HTTPException
-from food_catalog import search_food_products, get_product_by_barcode
-from catalog_search_flow import search_catalog_then_web
-from web_product_search import discover_web_products
-from web_fallback_pipeline import run_web_fallback
-import requests
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi import UploadFile, File
-from vision_service import classify_food_image
-from product_extraction import extract_product_information
-from nutrition_analysis import analyze_nutrition
-from fastapi import HTTPException
-from nutrition_pipeline import run_nutrition_pipeline
-from web_nutrition_pipeline import register_web_candidates, get_web_candidate, run_web_nutrition_pipeline
+# Standard library imports
+import asyncio
+import logging
+import re
+from typing import Any
 
+# Third-party library imports
+import requests
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from openai import OpenAI
+from pydantic import BaseModel, Field
+
+# Local application imports
+from auth_service import get_current_user
+from barcode_pipeline import discover_barcode, merge_barcode
+from catalog_search_flow import search_catalog_then_web
+from food_catalog import get_product_by_barcode, search_food_products
+from nutrition_analysis import analyze_nutrition
+from nutrition_pipeline import run_nutrition_pipeline
+from product_extraction import extract_product_information
+from vision_service import classify_food_image
+from web_fallback_pipeline import run_web_fallback
+from web_nutrition_pipeline import (
+    get_web_candidate,
+    register_web_candidates,
+    run_web_nutrition_pipeline,
+)
+from web_product_search import discover_web_products
+
+
+# Load environment variables
+load_dotenv()
 
 app = FastAPI(
     title="NutriLens AI",
@@ -27,9 +44,9 @@ app.add_middleware(
     allow_origins=["http://localhost:5173"],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
-@app.post("/images/upload")
+@app.post("/images/upload", dependencies=[Depends(get_current_user)])
 async def upload_image(file: UploadFile = File(...)):
 
     allowed_types = {
@@ -152,7 +169,7 @@ class ProductSearchRequest(BaseModel):
         description="Name of the packaged food product"
     )
 
-@app.post("/products/search")
+@app.post("/products/search", dependencies=[Depends(get_current_user)])
 def search_product(request: ProductSearchRequest):
 
     product_name = request.product_name.strip()
@@ -169,7 +186,7 @@ def search_product(request: ProductSearchRequest):
     )
 
 
-@app.get("/products/{barcode}")
+@app.get("/products/{barcode}", dependencies=[Depends(get_current_user)])
 def get_product_details(barcode: str):
 
     if not barcode.isascii() or not barcode.isdigit() or len(barcode) not in (8, 12, 13, 14):
@@ -200,7 +217,7 @@ def get_product_details(barcode: str):
     }
 
 
-@app.get("/nutrition/analyze/{barcode}")
+@app.get("/nutrition/analyze/{barcode}", dependencies=[Depends(get_current_user)])
 async def analyze_product_nutrition(barcode: str):
     barcode = barcode.strip()
 
@@ -370,7 +387,7 @@ def _answer_nutrition_question(question: str, product_context: dict[str, Any] | 
     return {"status": "success", "answer": answer.strip(), "category": category}
 
 
-@app.post("/nutrition/ask", response_model=NutritionQuestionResponse)
+@app.post("/nutrition/ask", response_model=NutritionQuestionResponse, dependencies=[Depends(get_current_user)])
 async def ask_nutrition_question(request: NutritionQuestionRequest):
     question = request.question.strip()
     if len(question) < 2:
@@ -457,7 +474,7 @@ def _classify_chat_route(message: str, has_confirmed_product: bool, conversation
     return {"intent": intent}
 
 
-@app.post("/chat/route", response_model=ChatRouteResponse)
+@app.post("/chat/route", response_model=ChatRouteResponse, dependencies=[Depends(get_current_user)])
 async def route_chat_message(request: ChatRouteRequest):
     try:
         return await asyncio.to_thread(
@@ -476,7 +493,7 @@ class WebNutritionRequest(BaseModel):
     user_confirmed_identity: bool
 
 
-@app.post("/nutrition/analyze-web")
+@app.post("/nutrition/analyze-web", dependencies=[Depends(get_current_user)])
 async def analyze_web_product(request: WebNutritionRequest):
     if not request.user_confirmed_identity:
         raise HTTPException(status_code=422, detail="Confirm the website product identity first.")

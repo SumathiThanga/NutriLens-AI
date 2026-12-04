@@ -2,9 +2,11 @@
 
 **NutriLens AI** is a React + FastAPI application for identifying packaged foods, retrieving product-specific nutrition facts, and generating AI-assisted nutrition insights. Users can search by product name or upload a food-package image. The application prioritizes **verified product identity and source-grounded nutrition data** over guesses based on similar foods.
 
-> **Development status:** Active development. Core capabilities include image-based product identification, multi-stage barcode extraction, hybrid product discovery, parallel nutrition retrieval, ingredient and additive processing, secure website extraction, and AI-assisted nutrition analysis. Customer authentication and persistent chat history are the next milestones, followed by cloud deployment and scalability enhancements.
+> **Development status:** Active development. Core capabilities include image-based product identification, multi-stage barcode extraction, hybrid product discovery, parallel nutrition retrieval, ingredient and additive processing, secure website extraction, and AI-assisted nutrition analysis. Amazon Cognito email registration, login and logout, together with backend JWT validation, are implemented and functionally tested locally. Persistent customer-specific chat history, production security hardening, cloud deployment and scalability enhancements remain planned.
 
 ## Features
+
+- **User authentication and API access control:** Amazon Cognito managed login using OAuth 2.0 Authorization Code with PKCE and OpenID Connect; React authentication gate, profile menu and logout; FastAPI access-token validation using RS256 and cached JWKS.
 
 - **Hybrid product discovery:** Open Food Facts catalog search first; Brave Search fallback when no catalog candidates are available or the catalog is unavailable.
 - **Image recognition:** Classify food-package images and extract visible names, brands, variants, barcodes, ingredients and nutrition labels. Select individual products when multiple packages appear in one image.
@@ -27,7 +29,10 @@ The application is organized into modular pipelines. The overview shows the majo
 
 ```mermaid
 flowchart TD
-    UI["<b>React conversational UI</b><br/>Text search · Image upload"] --> API["<b>FastAPI backend</b>"]
+    UI["<b>React conversational UI</b><br/>Text search · Image upload"] --> AUTH["<b>JWT access control</b><br/>FastAPI dependency"]
+    UI <-->|Managed login| COG["<b>Amazon Cognito</b><br/>User pool · OIDC"]
+    COG -.->|Public JWKS| AUTH
+    AUTH --> API["<b>FastAPI backend</b>"]
     API --> IMG["<b>Image intelligence</b><br/>GPT-4.1-mini<br/>ZXing · OpenCV<br/>PaddleOCR"]
     API --> DISC["<b>Product discovery</b><br/>Open Food Facts<br/>Brave Search<br/>Web extraction"]
     API --> NUT["<b>Nutrition engine</b><br/>OFF + USDA<br/>Normalization<br/>Consolidation"]
@@ -41,7 +46,8 @@ flowchart TD
     classDef analysis fill:#f0eafa,stroke:#8b5cf6,color:#172033,stroke-width:2px;
     classDef result fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
     class UI ui;
-    class API api;
+    class API,AUTH api;
+    class COG service;
     class IMG,DISC,NUT service;
     class AI analysis;
     class OUT result;
@@ -199,12 +205,61 @@ flowchart TD
 
 Ingredient mentions are distinct from explicit allergen declarations. Cross-source ingredient and additive consolidation remains planned.
 
+### 7. User authentication and authorization workflow
+
+```mermaid
+flowchart TD
+    A[Open NutriLens AI] --> B{Authenticated session?}
+    B -->|No| C[Sign in or create account]
+    C --> D[Amazon Cognito managed login]
+    D --> E[Email registration or sign in]
+    E --> F[Authorization code callback]
+    F --> G[OIDC client exchanges code using PKCE]
+    G --> H[Authenticated React application]
+    B -->|Yes| H
+    H --> I[Search, upload or nutrition question]
+    I --> J[authenticatedFetch adds Bearer access token]
+    J --> K[FastAPI HTTPBearer and get_current_user]
+    L[Cognito public JWKS] -.-> K
+    K --> M{Valid access token?}
+    M -->|Yes| N[Execute protected endpoint]
+    M -->|No| O[401 Unauthorized]
+    N --> P[Display result]
+    H --> Q[Profile menu and logout]
+    Q --> R[Clear local OIDC user and redirect to Cognito logout]
+    R --> A
+
+    classDef input fill:#eef2f7,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef backend fill:#dcefee,stroke:#0d9488,color:#172033,stroke-width:2px;
+    classDef data fill:#e8effa,stroke:#64748b,color:#172033,stroke-width:2px;
+    classDef decision fill:#fff4db,stroke:#d97706,color:#172033,stroke-width:2px;
+    classDef error fill:#fee2e2,stroke:#dc2626,color:#172033,stroke-width:2px;
+    classDef output fill:#e3f3e9,stroke:#16a34a,color:#172033,stroke-width:2px;
+    class A,C,H,I,Q input;
+    class D,E,F,G,L,R data;
+    class J,K,N backend;
+    class B,M decision;
+    class O error;
+    class P output;
+```
+
+**User experience:** New users register through Cognito managed login and complete any required email verification. Returning users sign in. The React authentication gate opens the application after authentication. Users can search products, upload images, ask nutrition questions and sign out through the profile menu.
+
+**Frontend:** `react-oidc-context` and `oidc-client-ts` handle the OIDC authorization-code flow with PKCE. The shared `authenticatedFetch()` wrapper attaches the access token to protected API requests as `Authorization: Bearer <access_token>`. The ID token represents user identity; the access token is used for API access.
+
+**Backend:** `auth_service.py` uses FastAPI `HTTPBearer` and `Depends(get_current_user)` to enforce authentication on all seven functional endpoints. PyJWT selects the Cognito public signing key using the JWT `kid`, verifies the RS256 signature and issuer, checks expiration and required claims, and explicitly validates `token_use=access` and the configured `client_id`. Public keys are retrieved from the user pool JWKS endpoint and cached for five minutes per process. The stable Cognito `sub` claim identifies the authenticated user. Missing or invalid tokens return HTTP 401; JWKS connection failures return HTTP 503.
+
+**Authorization boundary:** The current policy grants authenticated users access to the functional APIs. Role-based permissions, customer-specific resource ownership and cross-user isolation are not implemented. Logout clears the local user and redirects to Cognito logout; it does not guarantee immediate rejection of previously issued access tokens by the backend.
+
 ## Technology stack
 
 | Layer | Technology |
 | --- | --- |
 | Frontend | React, Vite, JavaScript, CSS |
 | Backend | Python, FastAPI |
+| Authentication | Amazon Cognito user pool, OAuth 2.0 Authorization Code with PKCE, OpenID Connect |
+| Frontend authentication | `react-oidc-context`, `oidc-client-ts` |
+| API access control | PyJWT with cryptography, RS256, JWKS, FastAPI HTTPBearer |
 | Product catalog | Open Food Facts |
 | Additional nutrition source | USDA FoodData Central |
 | Web discovery | Brave Search API |
@@ -224,7 +279,8 @@ Ingredient mentions are distinct from explicit allergen declarations. Cross-sour
 ```text
 NutriLens-AI/
 ├── backend/
-│   ├── main.py                      # FastAPI routes
+│   ├── main.py                      # FastAPI routes and authentication dependencies
+│   ├── auth_service.py              # Cognito access-token validation and JWKS cache
 │   ├── food_catalog.py              # Catalog search and barcode details
 │   ├── vision_service.py            # Image relevance classification
 │   ├── product_extraction.py        # Visible package information extraction
@@ -255,11 +311,13 @@ NutriLens-AI/
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx                  # Chat, search, image confirmation
+│   │   ├── App.jsx                  # Chat, search, authenticated requests and profile menu
+│   │   ├── AuthGate.jsx             # Authentication gate and managed-login entry
+│   │   ├── AuthGate.css             # Authentication screen styles
 │   │   ├── NutritionResult.jsx      # Nutrition and analysis display
 │   │   ├── App.css
 │   │   ├── index.css
-│   │   └── main.jsx
+│   │   └── main.jsx                 # OIDC AuthProvider configuration
 │   └── package.json
 ├── .gitignore
 └── README.md
@@ -274,6 +332,7 @@ The tree highlights the primary application modules.
 - Main backend: Python compatible with `requirements.txt`.
 - Separate OCR environment: a Python version compatible with the specified PaddlePaddle and PaddleOCR releases. The Windows setup below uses Python 3.9; use a supported compatible Python version for production.
 - Node.js and npm compatible with `frontend/package.json`
+- Amazon Cognito user pool and public SPA app client configured for managed login, authorization code flow and email sign-in
 - OpenAI API key
 - USDA FoodData Central API key for USDA lookups
 - Brave Search API key for website fallback
@@ -303,6 +362,9 @@ Create `backend/.env` with the variable names expected by your installed backend
 OPENAI_API_KEY=your_openai_api_key
 USDA_API_KEY=your_usda_api_key
 BRAVE_SEARCH_API_KEY=your_brave_search_api_key
+COGNITO_REGION=us-east-1
+COGNITO_USER_POOL_ID=your_user_pool_id
+COGNITO_CLIENT_ID=your_public_app_client_id
 ```
 
 If your local code uses a different USDA environment-variable name, use that exact name instead. Ensure your application loads `.env` (for example, through `python-dotenv` or your shell environment).
@@ -339,7 +401,23 @@ uvicorn main:app --reload
 - API: http://127.0.0.1:8000
 - Swagger UI: http://127.0.0.1:8000/docs
 
-### 4. Start the frontend
+### 4. Configure Cognito and start the frontend
+
+Configure an Amazon Cognito user pool with email sign-in and self-registration. Create a public SPA app client without a client secret, enable authorization code grant and the `openid` and `email` scopes, and configure a Cognito managed-login domain. Register `http://localhost:5173/` as both an allowed callback URL and an allowed sign-out URL for local development.
+
+Create `frontend/.env`:
+
+```dotenv
+VITE_COGNITO_AUTHORITY=https://cognito-idp.us-east-1.amazonaws.com/your_user_pool_id
+VITE_COGNITO_CLIENT_ID=your_public_app_client_id
+VITE_COGNITO_DOMAIN=https://your_domain_prefix.auth.us-east-1.amazoncognito.com
+VITE_COGNITO_REDIRECT_URI=http://localhost:5173/
+VITE_COGNITO_LOGOUT_URI=http://localhost:5173/
+VITE_COGNITO_SCOPE="openid email"
+```
+
+Use the same user pool, region and app client in the frontend and backend. Replace placeholders with your own configuration. The backend validates public signing keys and does not require AWS access keys for JWT verification. Never place a client secret or backend API key in Vite environment variables, which are exposed to the browser.
+
 
 In a second terminal, from the repository root:
 
@@ -352,6 +430,18 @@ npm run dev
 Open the URL printed by Vite (typically http://localhost:5173). The current local React integration uses `http://127.0.0.1:8000` as its API base URL.
 
 ## API endpoints
+
+All seven functional endpoints below require a valid Cognito access token. The root endpoint and Swagger documentation remain public in the local implementation.
+
+### Authenticate Swagger requests
+
+1. Sign in to the React application and perform a product search.
+2. In browser developer tools, open **Network**, select the request and inspect **Headers → Request Headers → Authorization**.
+3. Copy the access token only (without `Bearer`). Open http://127.0.0.1:8000/docs and click **Authorize**. Replace any existing authorization with the token in the HTTPBearer value field.
+4. Execute a protected endpoint. Swagger automatically adds the Bearer prefix. Obtain a fresh token when it expires; the current Swagger configuration does not refresh tokens automatically.
+
+Treat access tokens as credentials. Do not share them, include them in screenshots or commit them to the repository.
+
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
@@ -367,6 +457,7 @@ Open the URL printed by Vite (typically http://localhost:5173). The current loca
 
 ```http
 POST /products/search
+Authorization: Bearer <access_token>
 Content-Type: application/json
 ```
 
@@ -382,6 +473,7 @@ Successful responses provide candidate products, typically with a barcode, name,
 
 ```http
 GET /products/3017620422003
+Authorization: Bearer <access_token>
 ```
 
 The response includes catalog details and available nutrition fields. Missing values should remain missing.
@@ -390,6 +482,7 @@ The response includes catalog details and available nutrition fields. Missing va
 
 ```http
 GET /nutrition/analyze/3017620422003
+Authorization: Bearer <access_token>
 ```
 
 The backend retrieves available exact-barcode records, verifies identity, normalizes nutrients, consolidates values with source information, builds a grounded LLM payload, and validates the structured AI response.
@@ -404,7 +497,7 @@ The structured analysis includes:
 
 ### Analyze a package image
 
-Submit a JPEG, PNG, or WebP image to `POST /images/upload` as multipart form data (the existing upload flow has a 5 MB limit). The response may include `classification`, `product_info`, `nutrition_analysis`, `barcode_report`, and processing statuses.
+Submit a JPEG, PNG, or WebP image to `POST /images/upload` as authenticated multipart form data (the existing upload flow has a 5 MB limit). The response may include `classification`, `product_info`, `nutrition_analysis`, `barcode_report`, and processing statuses.
 
 Visible product details can include `product_name`, `brand`, `variant`, `barcode`, `identification_confidence`, `quantity`, `ingredients`, and `nutrition_facts`. A generated explanation based on incomplete image data **does not constitute verified nutrition analysis**.
 
@@ -414,6 +507,7 @@ Search for a product such as `Omay Foods Potato Flakes Tangy Masala`. When the c
 
 ```http
 POST /nutrition/analyze-web
+Authorization: Bearer <access_token>
 Content-Type: application/json
 ```
 
@@ -434,6 +528,20 @@ The backend resolves the opaque identifier from its temporary server-side candid
 | `limited` | Other supported declarations only |
 
 The response includes `verification_status`, `analysis_mode`, `source_url`, `status` and `analysis`. Analysis uses the same five structured fields as the barcode workflow. Website commentary is qualitative; numerical source values remain in the source table. Standard limitations are generated by the backend. If analysis fails, the frontend retains the extracted facts.
+
+### Local authentication verification
+
+| Scenario | Status |
+| --- | --- |
+| Email registration, login and logout | Passed |
+| Missing access token | Passed — HTTP 401 |
+| Invalid access token | Passed — HTTP 401 |
+| Valid access token and authenticated product search/confirmation | Passed |
+| Authenticated image upload and analysis | Passed |
+| Authenticated nutrition Q&A | Passed |
+| Expired access token | Validation implemented; runtime test pending |
+
+These are local functional checks, not a production security audit.
 
 ## Processing behavior
 
@@ -462,15 +570,15 @@ Website extraction is best-effort and respects access failures rather than bypas
 - Web caches and candidate identifiers are process-local; they are not shared across workers or bound to authenticated sessions.
 - Network protections are defense-in-depth, not a complete production security audit. Additional egress controls, concurrency limits and abuse protection are needed.
 - External websites may return rate limits, non-HTML content or incomplete information. Product ranking and identity validation may miss valid matches.
-- No production authentication, persistent multi-user storage, load testing or public HTTPS deployment is established by this prototype.
+- Local Cognito authentication and JWT validation are implemented. Production authentication hardening, persistent multi-user storage, load testing and public HTTPS deployment remain pending.
 
 ## Security and configuration
 
-Store API credentials in environment variables or a secrets manager. Never commit `.env` files, API keys, virtual environments or generated credentials. Apply least-privilege access and appropriate request limits before public deployment.
+Store API credentials in environment variables or a secrets manager. Never commit `.env` files, API keys, virtual environments or generated credentials. Apply least-privilege access and appropriate request limits before public deployment. Restrict CORS to trusted frontend origins, use HTTPS in production, and enforce customer ownership on stored resources and cached candidate identifiers. CORS is not an authentication mechanism.
 
 ## Future Enhancements
 
-1. **Customer authentication (next):** Amazon Cognito, email registration and login, Google sign-in, password reset, JWT verification and logout.
+1. **Authentication enhancements:** Google sign-in, password-reset workflow verification, token renewal and expiration testing, role-based authorization and production security hardening.
 2. **Customer-specific chat history:** DynamoDB-backed conversations, new chat, rename/delete, user profiles and strict cross-user authorization.
 3. **Website barcode discovery:** Extract GTINs from manufacturer and retailer pages and validate against exact product identity and pack size.
 4. **Evidence consolidation:** Retain image ingredients when catalog data is missing, reconcile conflicts, display INS additive names and functions, and improve allergen and nutrient validation.

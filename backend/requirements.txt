@@ -12,3 +12,4 @@ Pillow
 numpy
 urllib3
 certifi
+PyJWT[crypto]==2.15.1
