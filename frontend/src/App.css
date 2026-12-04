@@ -436,3 +436,20 @@ button { cursor: pointer; }
 .web-spinner { width: 16px; height: 16px; flex-shrink: 0; border: 2px solid #dce9dc; border-top-color: #32834b; border-radius: 50%; animation: web-spin .8s linear infinite; }
 @keyframes web-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .web-spinner { animation: none; } }
+
+
+/* Header customer account */
+.app-header { position: relative; z-index: 20; gap: 12px; }
+.header-actions { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.profile-anchor { position: relative; }
+.profile-trigger { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid #c5dfca; border-radius: 50%; background: #e5f4e4; color: #287a46; }
+.profile-trigger:hover, .profile-trigger[aria-expanded="true"] { background: #d4ead8; }
+.profile-trigger:focus-visible, .profile-logout:focus-visible { outline: 2px solid #287a46; outline-offset: 3px; }
+.profile-panel { position: absolute; top: calc(100% + 12px); right: 0; width: min(300px, calc(100vw - 28px)); padding: 20px; background: #fff; border: 1px solid #d1e7d8; border-radius: 18px; box-shadow: 0 12px 32px rgba(40,90,59,.16); display: flex; flex-direction: column; gap: 10px; text-align: center; }
+.profile-label { font-size: 12px; color: #718573; }
+.profile-email { font-size: 14px; color: #254c35; overflow-wrap: anywhere; }
+.profile-logout { margin-top: 8px; padding: 11px; border: 1px solid #bbd7c4; border-radius: 10px; background: #f0f9ee; color: #166534; font-weight: 600; }
+.profile-logout:hover:not(:disabled) { background: #e3f4e8; }
+.profile-logout:disabled { opacity: .6; cursor: wait; }
+.profile-error { font-size: 12px; color: #b63e32; margin: 0; }
+@media (max-width: 600px) { .header-actions { gap: 8px; } .brand { min-width: 0; } .brand-icon { flex-shrink: 0; } .brand h1 { font-size: 18px; } }

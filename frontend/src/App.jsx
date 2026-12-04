@@ -1,6 +1,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
+import { useAuth } from "react-oidc-context";
 import NutritionResult, { AnalysisSections, WebNutritionResult, formatProductTitle } from "./NutritionResult";
 
 function safeWebUrl(value) { try { const url = new URL(value); return url.protocol === "https:" ? url.href : undefined; } catch { return undefined; } }
@@ -18,6 +19,56 @@ function buildImageQuery(product, includeVariant = true) {
 }
 
 function App() {
+  const auth = useAuth();
+  const logoutRef = useRef(false);
+  const profileRef = useRef(null);
+  const profileButtonRef = useRef(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    function outside(event) {
+      if (!profileRef.current?.contains(event.target)) setProfileOpen(false);
+    }
+    function escape(event) {
+      if (event.key === "Escape") {
+        setProfileOpen(false);
+        profileButtonRef.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [profileOpen]);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+
+  async function handleLogout() {
+    if (logoutRef.current) return;
+    logoutRef.current = true;
+    setLogoutPending(true);
+    setLogoutError("");
+    try {
+      const url = new URL("/logout", import.meta.env.VITE_COGNITO_DOMAIN);
+      const clientId = import.meta.env.VITE_COGNITO_CLIENT_ID;
+      const logoutUri = import.meta.env.VITE_COGNITO_LOGOUT_URI;
+      if (!clientId || !logoutUri || url.protocol !== "https:") {
+        throw new Error("Invalid logout configuration");
+      }
+      url.searchParams.set("client_id", clientId);
+      url.searchParams.set("logout_uri", logoutUri);
+      await auth.removeUser();
+      window.location.replace(url.href);
+    } catch {
+      logoutRef.current = false;
+      setLogoutPending(false);
+      setLogoutError("Unable to complete logout. Please try again.");
+    }
+  }
+
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
   const [image, setImage] = useState(null);
@@ -930,7 +981,30 @@ function App() {
           </div>
         </div>
 
-        <span className="header-tag">Food intelligence</span>
+        <div className="header-actions">
+          <span className="header-tag">Food intelligence</span>
+          <div className="profile-anchor" ref={profileRef}>
+            <button type="button" className="profile-trigger" ref={profileButtonRef}
+              aria-label="Customer account" aria-expanded={profileOpen}
+              aria-controls={profileOpen ? "customer-profile" : undefined}
+              onClick={() => setProfileOpen(value => !value)}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <circle cx="12" cy="8" r="3.5" />
+                <path d="M5 21v-2a7 7 0 0 1 14 0v2" strokeLinecap="round" />
+              </svg>
+            </button>
+            {profileOpen && (
+              <section id="customer-profile" className="profile-panel" aria-label="Customer account">
+                <span className="profile-label">Signed in as</span>
+                <strong className="profile-email">{auth.user?.profile?.email || "Email unavailable"}</strong>
+                <button type="button" className="profile-logout" disabled={logoutPending} onClick={handleLogout}>
+                  {logoutPending ? "Signing out..." : "Logout"}
+                </button>
+                {logoutError && <p className="profile-error" role="alert">{logoutError}</p>}
+              </section>
+            )}
+          </div>
+        </div>
       </header>
 
       <div className="app-workspace">
@@ -980,6 +1054,7 @@ function App() {
           </div>
 
           <p className="sidebar-disclaimer">🛡️ Nutrition information is educational and depends on source availability.</p>
+
         </aside>
         <div className="chat-column">
       <main className="chat-area">
