@@ -17,3 +17,5 @@ dist/
 test*.py
 validated_products.json
 web_result.json
+#additive analysis
+additive_data/
